@@ -1,0 +1,10 @@
+{
+  "speed": {"label":"语速倍率","default":1,"min":0.5,"max":2,"step":0.05,"hint":"1 倍为原速。导出时调整时长，保持音高。"},
+  "temperature": {"label":"语调变化（Temperature）","default":0.9,"min":0,"max":1.5,"step":0.01,"hint":"越高变化越多。设为 0 时采用确定性选择。"},
+  "top_k": {"label":"候选数量（Top‑K）","default":50,"min":0,"max":256,"step":1,"hint":"每步最多保留的候选数。0 表示不限数量。"},
+  "top_p": {"label":"候选概率（Top‑P）","default":1,"min":0.01,"max":1,"step":0.01,"hint":"按累计概率筛选候选。1 表示不额外筛选。"},
+  "repetition_penalty": {"label":"重复惩罚","default":1.05,"min":1,"max":2,"step":0.01,"hint":"稍高可减少重复发声，1 表示不惩罚。"},
+  "seed": {"label":"随机种子","default":42,"min":0,"max":2147483647,"step":1,"hint":"保留相同种子便于比较设置，换一个整数可尝试不同读法。"},
+  "segment_chars": {"label":"每段最多字数","default":240,"min":40,"max":600,"step":1,"hint":"长文优先在句末分段，再顺序拼接。"},
+  "max_tokens": {"label":"每段生成上限（音频 token）","default":2048,"min":256,"max":8192,"step":1,"hint":"每秒约 12 个音频 token。段落较长时可提高上限。"}
+}

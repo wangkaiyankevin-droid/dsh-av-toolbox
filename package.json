@@ -1,0 +1,10 @@
+{
+  "name":"dsh-av-toolbox",
+  "version":"1.4.2",
+  "private":true,
+  "description":"音视频工具箱 · 视频下载、视频提取音频、视频转Live、音频转文字、本地配音和资产中心",
+  "type":"module",
+  "engines":{"dsh":"^0.2.2-rc.5"},
+  "exports":{".":"./index.mjs","./client":"./client/index.js","./package.json":"./package.json"},
+  "dsh":{"bundle":{"patch":"cordis.patch.yml"},"client":{"platform":"web","inject":["@deepseek-ai/dsh-client-ui-layout","@deepseek-ai/dsh-client-ui-sidebar","@deepseek-ai/dsh-client-ui-workspace","@deepseek-ai/dsh-client-ui-conversation"]}}
+}

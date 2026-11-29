@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.dsh.avtoolbox.photos</string>
+<key>CFBundleName</key><string>音视频工具箱</string>
+<key>NSPhotoLibraryAddUsageDescription</key><string>将你明确选择的实况照片成对保存到照片图库。</string>
+</dict></plist>
