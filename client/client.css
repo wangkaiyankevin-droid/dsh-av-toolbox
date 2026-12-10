@@ -704,8 +704,14 @@ details[open] > .av-disclosure > [data-av-icon="chevron"],
   cursor: pointer;
 }
 .av-table .av-asset-actions {
-  min-inline-size: 176px;
-  row-gap: 4px;
+  flex-wrap: nowrap;
+  inline-size: max-content;
+  margin-inline-start: auto;
+}
+.av-table .av-asset-actions > .av-button,
+.av-table .av-asset-actions .av-export-trigger {
+  white-space: nowrap;
+  padding-inline: 5px;
 }
 .av-table tbody tr:hover {
   background: color-mix(in srgb, var(--av-fill) 65%, transparent);
@@ -808,6 +814,11 @@ details[open] > .av-disclosure > [data-av-icon="chevron"],
   place-items: center;
   min-height: 220px;
 }
+.av-preview-audio {
+  min-height: 0;
+  padding: 10px 16px;
+  overflow: visible;
+}
 .av-preview > video {
   max-width: 100%;
   max-height: 56dvh;
@@ -904,7 +915,7 @@ details[open] > .av-disclosure > [data-av-icon="chevron"],
 .av-dock-actions {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 4px;
   min-inline-size: 0;
 }
@@ -915,6 +926,14 @@ details[open] > .av-disclosure > [data-av-icon="chevron"],
   flex: none;
   white-space: nowrap;
 }
+.av-dock-tools {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.av-dock-tools > .av-button { flex: none; }
+.av-dock-tools > .av-button:focus-visible { outline-offset: -2px; }
 .av-dock-utilities { margin-inline-start: auto; }
 .av-legacy-tasks { margin-block-start: 1rem; }
 .av-legacy-tasks > article { margin-block: .75rem; }
@@ -980,14 +999,10 @@ details[open] > .av-disclosure > [data-av-icon="chevron"],
   background: transparent;
   color: var(--av-accent);
 }
-@container av-dock (max-width: 450px) {
+@container av-dock (max-width: 655px) {
   .av-dock-actions .av-button { gap: 3px; padding-inline: 3px; font-size: 12px; }
   .av-dock-actions .av-button > svg:first-child { width: 14px; height: 14px; }
   .av-dock-actions .av-button > svg:last-child { width: 10px; height: 10px; }
-  .av-dock-actions {
-    overflow-x: auto;
-    scrollbar-width: thin;
-  }
   .av-dock-actions .av-button:focus-visible { outline-offset: -2px; }
 }
 @container av-dock (max-width: 335px) {
@@ -1084,12 +1099,6 @@ details[open] > .av-disclosure > [data-av-icon="chevron"],
       flip-inline,
       flip-block flip-inline;
     margin-block-start: 4px;
-  }
-}
-@supports (position-area: block-start) {
-  .av-dock-tools .av-export-menu:not(.av-menu-fallback) {
-    position-area: block-start span-inline-end;
-    margin-block: 0 4px;
   }
 }
 @supports not (position-area: block-end) {

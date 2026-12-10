@@ -23,7 +23,7 @@ import {
   fileUrl,
   flushSession,
   needsFlush,
-} from "./model.js?v=1.4.2";
+} from "./model.js?v=1.4.7";
 
 export { flushSession, needsFlush };
 export function createUI(React, primitives, services) {
@@ -89,11 +89,11 @@ export function createUI(React, primitives, services) {
   function fileIcon(asset) {
     return {audio: "audio", livephoto: "live", text: "transcribe", video: "video"}[asset.kind] || "folder";
   }
-  function ActionContent({ icon, children }) {
+  function ActionContent({ icon, children, arrow = true }) {
     return h(Fragment, null,
       h(Icon, { name: icon, size: 16 }),
       h("span", { className: "av-action-label" }, children),
-      h(Icon, { name: "chevron", size: 12 }),
+      arrow && h(Icon, { name: "chevron", size: 12 }),
     );
   }
   const Button = React.forwardRef(function Button(
@@ -102,6 +102,7 @@ export function createUI(React, primitives, services) {
       primary = false,
       quiet = false,
       danger = false,
+      arrow = true,
       icon,
       ...props
     },
@@ -121,7 +122,7 @@ export function createUI(React, primitives, services) {
           props.className || "",
         ].join(" "),
       },
-      h(ActionContent, { icon }, children),
+      h(ActionContent, { icon, arrow }, children),
     );
   });
   function ErrorMessage({ message }) {
@@ -254,6 +255,7 @@ export function createUI(React, primitives, services) {
   function ConnectionRoutes({ routes, preferences, onChange, disabled }) {
     const connections = { direct: "直连", proxy: "代理" },
       methods = {
+        douyin_player: "抖音官方播放器",
         yt_dlp: "标准下载",
         public_page: "从网页提取",
         direct_media: "媒体直链下载",
@@ -1367,7 +1369,7 @@ export function createUI(React, primitives, services) {
       { title: asset.name, onClose, wide: true },
       h(
         "div",
-        { className: "av-preview" },
+        { className: asset.kind === "audio" ? "av-preview av-preview-audio" : "av-preview" },
         asset.kind === "video"
           ? h("video", {
               controls: true,
@@ -1418,6 +1420,7 @@ export function createUI(React, primitives, services) {
     onPreview,
     onNotice,
     showSaveLabel = false,
+    actionArrows = true,
   }) {
     const cancelRef = useRef(null);
     const [dialog, setDialog] = useState(""),
@@ -1468,7 +1471,7 @@ export function createUI(React, primitives, services) {
         h(
           Button,
           {
-            quiet: true,
+            quiet: true, arrow: actionArrows,
             icon: "save",
             disabled: busy,
             "aria-label": showSaveLabel ? undefined : `保存 ${asset.name}`,
@@ -1480,11 +1483,11 @@ export function createUI(React, primitives, services) {
         asset.kind === "livephoto" &&
           h(
             Button,
-            { quiet: true, icon: "photos", disabled: busy, onClick: () => setDialog("photos") },
+            { quiet: true, arrow: actionArrows, icon: "photos", disabled: busy, onClick: () => setDialog("photos") },
             "添加至相册",
           ),
         h(Button, {
-          quiet: true,
+          quiet: true, arrow: actionArrows,
           icon: "edit",
           disabled: busy,
           "aria-label": `重命名 ${asset.name}`,
@@ -1495,7 +1498,7 @@ export function createUI(React, primitives, services) {
           },
         }, "重命名"),
         h(Button, {
-          quiet: true,
+          quiet: true, arrow: actionArrows,
           icon: "trash",
           disabled: busy,
           "aria-label": `删除 ${asset.name}`,
@@ -1698,6 +1701,8 @@ export function createUI(React, primitives, services) {
       [notice, setNotice] = useState(""),
       [photos, setPhotos] = useState(false);
     const [rangeOpen, setRangeOpen] = useState(false);
+    const [deletion, setDeletion] = useState(null);
+    const cancelDelete = useRef(null);
     const rangeId = useId();
     const hasFilters = Object.values(filters).some(Boolean);
     const rangeCount = [filters.from || filters.to, filters.minSize || filters.maxSize].filter(Boolean).length;
@@ -1717,6 +1722,28 @@ export function createUI(React, primitives, services) {
         else n.add(id);
         return n;
       });
+    async function deleteSelected() {
+      if (!deletion || busy) return;
+      setBusy(true);
+      setError("");
+      setNotice("");
+      setDeletion(null);
+      const removed = new Set();
+      const failures = [];
+      for (const asset of deletion.assets) {
+        try {
+          await request("delete", sessionId, { id: asset.id });
+          removed.add(asset.id);
+        } catch (e) {
+          failures.push(`“${asset.name}”删除失败：${e.message}`);
+        }
+      }
+      setSelected(previous => new Set([...previous].filter(id => !removed.has(id))));
+      if (removed.size) setNotice(`已删除 ${removed.size} 个文件`);
+      setError(failures.join("\n"));
+      await store.refreshAfterWrite().catch(() => {});
+      setBusy(false);
+    }
     async function bulk(route) {
       if (!checked.length) return;
       setBusy(true);
@@ -1780,6 +1807,11 @@ export function createUI(React, primitives, services) {
             (hasFilters ? `${rows.length} / ${data.assets.length} 个文件` : `${rows.length} 个文件`) +
             (checked.length ? ` · 已选 ${checked.length}` : "")),
           h(Button, { disabled: busy || !checked.length, icon: "save", onClick: () => bulk("save") }, "保存所选"),
+          h(Button, { disabled: busy || !checked.length, icon: "trash",
+            onClick: () => setDeletion({
+              assets: checked,
+              hidden: checked.length - rows.filter(a => selected.has(a.id)).length,
+            }) }, "删除"),
           allLive && h(Button, { disabled: busy, icon: "photos", onClick: () => setPhotos(true) }, "添加至相册"),
         ),
       ),
@@ -1945,6 +1977,7 @@ export function createUI(React, primitives, services) {
                       h(AssetActions, {
                         sessionId,
                         asset,
+                        actionArrows: false,
                         onRefresh: () => store.refresh(),
                         onNotice: setNotice,
                       }),
@@ -1978,6 +2011,17 @@ export function createUI(React, primitives, services) {
           asset: preview,
           onClose: () => setPreview(null),
         }),
+      deletion && h(Modal, {
+        title: "删除所选文件", compact: true, initialFocusRef: cancelDelete,
+        onClose: () => setDeletion(null),
+      },
+        h("div", {className: "av-modal-body"},
+          h("p", null, `确定删除所选的 ${deletion.assets.length} 个文件？` +
+            (deletion.hidden ? `其中 ${deletion.hidden} 个在当前筛选结果之外。` : "") +
+            "删除后无法恢复。")),
+        h("footer", {className: "av-modal-footer av-end"},
+          h(Button, {icon: "close", ref: cancelDelete, disabled: busy, onClick: () => setDeletion(null)}, "取消"),
+          h(Button, {icon: "trash", danger: true, disabled: busy, onClick: deleteSelected}, busy ? "正在删除…" : "删除"))),
       photos &&
         h(
           Modal,
@@ -2510,9 +2554,6 @@ export function createUI(React, primitives, services) {
         ),
     );
   }
-  const menuItem = tool => ({tool, enabled:true});
-  const videoTools = ["download","extract_audio","livephoto"].map(menuItem);
-  const audioTools = ["transcribe","tts"].map(menuItem);
   function LegacyTasks({ sessionId, data, store }) {
     const [expanded, setExpanded] = useState(false);
     const records = data.flows.filter(f => f.page_owned && TOOL_MAP[f.tool] &&
@@ -2603,8 +2644,10 @@ export function createUI(React, primitives, services) {
         "div",
         { className: "av-dock-actions", role: "group", "aria-label": "音视频工具" },
         h("div", {className: "av-dock-tools"},
-          h(ToolMenu, {label: "视频工具", icon: "video", targets: videoTools, disabled: opening, onAction: choose}),
-          h(ToolMenu, {label: "音频工具", icon: "audio", targets: audioTools, disabled: opening, onAction: choose})),
+          TOOLS.map(tool => h(Button, {
+            key: tool.id, icon: tool.icon, quiet: true, arrow: false,
+            disabled: opening, onClick: () => choose(tool.id),
+          }, tool.name))),
         h("div", {className: "av-dock-utilities"},
           h(Button, {quiet:true, icon:"folder", "aria-haspopup":"dialog",
             onClick:()=>store.set({overlay:"assets"})}, "资产中心"),

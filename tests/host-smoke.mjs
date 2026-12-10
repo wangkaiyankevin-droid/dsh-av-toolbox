@@ -104,6 +104,11 @@ export function apply(ctx) {
         if(method==='other'||names.includes('av-tool'))break;
         await new Promise(r=>setTimeout(r,50));
       }
+      if (method === 'target' && !query.get('session')) {
+        // A native command completes without starting an AV form in this conversation.
+        const result = await commands.execute(agent,'/permission',[],new AbortController().signal);
+        if (!result) throw Error('Native permission command was unavailable');
+      }
       const tool=query.get('tool')||'download';
       if(!['download','transcribe'].includes(tool))throw Error('Test command not allowlisted');
       const execution=await commands.execute(agent,'/av-tool '+tool,[],new AbortController().signal);

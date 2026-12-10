@@ -47,15 +47,17 @@ const check=(name)=>{evidence.checks.push(name);console.log('PASS '+name);};
 const api=async(name,data)=>{const r=await context.request.fetch(report.baseURL+'/av-toolbox/api/'+name+'?session='+session,{method:data?'POST':'GET',...(data?{data}: {})});assert(r.ok(),await r.text());return r.json();};
 const nav=page.getByRole('navigation');
 const dock=page.locator('.av-dock:visible');
-const menu=page.locator('.av-export-menu:popover-open');
-const categories={'视频工具':{'视频下载':'download','视频提取音频':'extract_audio','视频转Live':'livephoto'},
-  '音频工具':{'音频转文字':'transcribe','本地配音':'tts'}};
+const toolIds = {'视频下载':'download','视频提取音频':'extract_audio','视频转Live':'livephoto','音频转文字':'transcribe','本地配音':'tts'};
+const dockLabels = [...Object.keys(toolIds),'资产中心','设置'];
 // Check the actual controls, including disabled menu items and file-picker labels.
 async function checkActionLayout(scope) {
   const actions=scope.locator('button:visible,summary:visible,label.av-upload:visible,label.av-cookie-upload:visible');
   const problems=await actions.evaluateAll(nodes=>nodes.flatMap(el=>{
     const parts=[...el.children].filter(child=>child.tagName!=='INPUT');
     const [icon,label,arrow]=parts;
+    if (el.matches('.av-table .av-asset-actions > .av-button, .av-dock-tools > .av-button')) {
+      return parts.length===2 && icon?.dataset.avIcon && label?.textContent.trim() ? [] : ['Invalid asset action: '+el.textContent];
+    }
     if(parts.length!==3 || !icon?.dataset.avIcon || icon.dataset.avIcon==='chevron'
       || !label?.classList.contains('av-action-label') || !label.textContent.trim()
       || arrow?.dataset.avIcon!=='chevron') return ['Incomplete: '+el.outerHTML.slice(0,180)];
@@ -70,10 +72,8 @@ async function checkActionLayout(scope) {
 }
 async function openTool(name){
   const previous=(await api('state')).current_flow_id;
-  const [category,tools]=Object.entries(categories).find(([,tools])=>tools[name]);
-  await dock.getByRole('button',{name:category,exact:true}).hover();
-  await menu.locator('button').getByText(name,{exact:true}).click();
-  return (await nextFlow(previous,tools[name])).card;
+  await dock.locator('.av-dock-tools').getByRole('button',{name,exact:true}).click();
+  return (await nextFlow(previous,toolIds[name])).card;
 }
 async function until(callback){for(let i=0;i<60;i++){if(await callback())return;await new Promise(r=>setTimeout(r,80));}assert.fail('Expected UI state did not settle');}
 async function checkDockPosition(phase) {
@@ -89,20 +89,32 @@ async function checkDockPosition(phase) {
       const icons = button.querySelectorAll('svg');
       return [{label:button.textContent.trim(), ...rect.toJSON(),
         iconLeft:icons[0]?.getBoundingClientRect().left,
-        arrowRight:icons[icons.length-1]?.getBoundingClientRect().right}];
+        contentRight:button.lastElementChild.getBoundingClientRect().right}];
     });
     return {box:box.toJSON(),bar:bar.toJSON(),above};
   });
-  assert.deepEqual(above.map(b => b.label), ['视频工具','音频工具','资产中心','设置']);
-  assert(above.every(b => Math.abs(b.y - above[0].y) <= 1), 'All four shortcuts must share one row');
+  assert.deepEqual(above.map(b => b.label), dockLabels);
+  assert(above.every(b => Math.abs(b.y - above[0].y) <= 1), 'All shortcuts must share one row');
   assert.ok(Math.abs(above[0].left-box.left)<=1 && Math.abs(bar.width-box.width)<=1
     && Math.abs(above.at(-1).right-box.right)<=1, JSON.stringify({phase,box,bar,above}));
   const gap = box.top - above[0].bottom;
   assert.ok(gap >= 0 && gap <= 2, `${phase}: toolbar-to-composer gap is ${gap}px`);
-  const siblingGaps = [0, 2].map(i => above[i+1].iconLeft - above[i].arrowRight);
+  const siblingGaps = [0, 1, 2, 3, 5].map(i => above[i+1].iconLeft - above[i].contentRight);
   assert(siblingGaps.every(value => value > 0 && value <= 12), `Visible gaps within shortcut groups: ${siblingGaps}`);
-  assert(above.every(button => button.height >= 28));
+  assert(above.every(button => button.height === above[0].height && button.height >= 28));
   (evidence.dockSpacing ??= []).push({phase, width:page.viewportSize().width, gap, siblingGaps});
+  const strip = seat.locator('.av-dock-tools');
+  const sizes = await strip.evaluate(el => ({content:el.scrollWidth, visible:el.clientWidth}));
+  if (bar.width >= 630) assert(sizes.content <= sizes.visible + 1, JSON.stringify(sizes));
+  if (sizes.content > sizes.visible + 1) {
+    const last = strip.getByRole('button',{name:'本地配音',exact:true});
+    await last.focus();
+    assert(await last.evaluate(b=>{
+      const r=b.getBoundingClientRect();
+      return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+    }), 'Last shortcut must be reachable while utilities stay in place');
+    await strip.getByRole('button',{name:'视频下载',exact:true}).focus();
+  }
   if (phase === 'empty') {
     const workspace = seat.getByRole('button', {name:'选择工作区', exact:true});
     const preset = seat.locator('[data-slot="conversation.hero.agentPreset"] button');
@@ -152,10 +164,62 @@ try{
   assert.equal(await page.getByRole('button',{name:'视频下载',exact:true}).count(),0);
   const group=nav.getByRole('button',{name:'音视频工具箱',exact:true});
   await group.click();await dock.waitFor();
+  const disposable = ['alpha','beta'].map(id => fixture(id,id+'.wav','audio','extract_audio'));
+  await dock.getByRole('button',{name:'资产中心',exact:true}).click();
+  const assetsDialog = page.getByRole('dialog',{name:'资产中心',exact:true});
+  const deleteSelected = assetsDialog.getByRole('button',{name:'删除',exact:true});
+  assert(await deleteSelected.isDisabled());
+  const actions = assetsDialog.locator('[data-asset-id="ui-alpha"] .av-asset-actions');
+  const buttons = actions.locator(':scope > button, :scope > .av-export-wrap > button');
+  assert.deepEqual(await buttons.allTextContents(),['导出至','保存','重命名','删除']);
+  const buttonRows = await buttons.evaluateAll(nodes => nodes.map(button => ({
+    y:button.getBoundingClientRect().y, arrow:!!button.querySelector('[data-av-icon="chevron"]'),
+  })));
+  assert.deepEqual(buttonRows.map(b=>b.arrow),[true,false,false,false]);
+  assert(buttonRows.every(b=>Math.abs(b.y-buttonRows[0].y)<1));
+  await assetsDialog.getByRole('button',{name:'配音成品.wav',exact:true}).click();
+  const playerDialog = page.getByRole('dialog',{name:'配音成品.wav',exact:true});
+  const audioHeight = await playerDialog.locator('.av-preview').evaluate(el=>el.clientHeight);
+  assert(audioHeight>30 && audioHeight<80,'Audio preview height '+audioHeight);
+  await playerDialog.getByRole('button',{name:'关闭',exact:true}).click();
+  for (const file of disposable) await assetsDialog.getByLabel('选择 '+file.name,{exact:true}).check();
+  await assetsDialog.getByLabel('搜索文件',{exact:true}).fill('alpha');
+  await deleteSelected.click();
+  const confirmation = page.getByRole('dialog',{name:'删除所选文件',exact:true});
+  await confirmation.getByText(/2 个文件.*1 个在当前筛选结果之外/).waitFor();
+  await confirmation.getByRole('button',{name:'取消',exact:true}).click();
+  assert(disposable.every(f=>existsSync(f.paths[0])));
+  await deleteSelected.click();
+  await confirmation.getByRole('button',{name:'删除',exact:true}).click();
+  await assetsDialog.getByText('已删除 2 个文件',{exact:true}).waitFor();
+  assert(disposable.every(f=>!existsSync(f.paths[0])));
+  assert(existsSync(narration.paths[0]));
+  assert(await deleteSelected.isDisabled());
+  await assetsDialog.getByRole('button',{name:'清除筛选',exact:true}).click();
+  const retryFiles = ['retry-first','retry-second'].map(id => fixture(id,id+'.mp3','audio','download'));
+  for (const f of retryFiles) await assetsDialog.getByLabel('选择 '+f.name,{exact:true}).check();
+  const rejectOneDelete = async route => {
+    if (route.request().postDataJSON().id === retryFiles[1].id) {
+      return route.fulfill({status:409,json:{error:'请等文件保存或添加至相册后再删除。'}});
+    }
+    return route.continue();
+  };
+  await page.route('**/av-toolbox/api/delete?**',rejectOneDelete);
+  await deleteSelected.click();
+  await confirmation.getByRole('button',{name:'删除',exact:true}).click();
+  await assetsDialog.getByRole('alert').filter({hasText:retryFiles[1].name}).waitFor();
+  assert(!existsSync(retryFiles[0].paths[0]) && existsSync(retryFiles[1].paths[0]));
+  assert(await assetsDialog.getByLabel('选择 '+retryFiles[1].name,{exact:true}).isChecked());
+  await page.unroute('**/av-toolbox/api/delete?**',rejectOneDelete);
+  await deleteSelected.click();
+  await confirmation.getByRole('button',{name:'删除',exact:true}).click();
+  await until(async()=>!existsSync(retryFiles[1].paths[0]));
+  await assetsDialog.getByRole('button',{name:'关闭资产中心',exact:true}).click();
+  check('single-row file actions, '+audioHeight+'px audio preview, cancel and confirm bulk deletion with a filtered selection');
   assert.equal(await group.getAttribute('aria-expanded'),null);
   assert.equal(await nav.getByRole('button',{name:'视频下载',exact:true}).count(),0);
   const toolbar=dock.locator('.av-dock-actions');
-  assert.deepEqual(await toolbar.locator(':scope > div > button,:scope > div > span > button').allTextContents(),['视频工具','音频工具','资产中心','设置']);
+  assert.deepEqual(await toolbar.locator(':scope > div > button,:scope > div > span > button').allTextContents(),dockLabels);
   for (const shortcut of await toolbar.locator('.av-button').all()) {
     for (const hover of [false,true]) {
       if (hover) await shortcut.hover();
@@ -167,47 +231,17 @@ try{
     }
   }
   await checkActionLayout(toolbar);
-  assert.deepEqual(await toolbar.locator('button:visible > svg:first-child').evaluateAll(icons=>icons.map(i=>i.dataset.avIcon)),['video','audio','folder','settings']);
-  const audioTrigger=dock.getByRole('button',{name:'音频工具',exact:true});
-  await audioTrigger.hover();await menu.waitFor();
-  const audioMenu=await menu.elementHandle();
-  const buttonBox=await audioTrigger.boundingBox(), menuBox=await menu.boundingBox();
-  const item=menu.getByRole('button',{name:'音频转文字',exact:true}), itemBox=await item.boundingBox();
-  const overlapX=(Math.max(buttonBox.x,menuBox.x)+Math.min(buttonBox.x+buttonBox.width,menuBox.x+menuBox.width))/2;
-  const gapY=menuBox.y<buttonBox.y ? (menuBox.y+menuBox.height+buttonBox.y)/2 : (buttonBox.y+buttonBox.height+menuBox.y)/2;
-  await page.mouse.move(overlapX,gapY);
-  await page.mouse.move(itemBox.x+itemBox.width/2,itemBox.y+itemBox.height/2);
-  await page.waitForTimeout(130);
-  assert(await item.evaluate(el=>document.activeElement===el));
-  // Same empty strip as the annotation: beside the trigger and below the wider popup.
-  const outside={x:Math.max(buttonBox.x+buttonBox.width+8,menuBox.x+menuBox.width-4),y:buttonBox.y+buttonBox.height/2};
-  assert(await audioTrigger.evaluate((el,point)=>{
-    const hit=document.elementFromPoint(point.x,point.y);
-    return hit && !el.contains(hit) && !hit.closest('.av-export-menu,button');
-  },outside));
-  await audioMenu.evaluate(el=>{
-    el.addEventListener('pointerleave',()=>{el.dataset.testLeftAt=performance.now();},{once:true});
-    el.addEventListener('beforetoggle',()=>{el.dataset.testClosedAt=performance.now();},{once:true});
-  });
-  await page.mouse.move(outside.x,outside.y);
-  await menu.waitFor({state:'hidden',timeout:700});
-  const leaveMs=await audioMenu.evaluate(el=>Number(el.dataset.testClosedAt)-Number(el.dataset.testLeftAt));
-  assert(leaveMs>=0 && leaveMs<170,'hover menu close took '+leaveMs+' ms');
-  await audioMenu.dispose();
-  evidence.hoverCloseMs=Math.round(leaveMs);
-  check('crossing the gap keeps the audio menu open; leaving a focused item for the marked blank area promptly closes it');
-  for(const [name,tools] of Object.entries(categories)){
-    const trigger=dock.getByRole('button',{name,exact:true});
-    await trigger.hover();await menu.waitFor();
-    assert.deepEqual(await menu.locator('button').allTextContents(),Object.keys(tools));
-    await checkActionLayout(menu);
-    await until(()=>trigger.locator('[data-av-icon=chevron]').evaluate(el=>getComputedStyle(el).rotate==='-90deg'));
-    await trigger.focus();await page.keyboard.press('ArrowDown');
-    await until(()=>menu.locator('button').first().evaluate(el=>document.activeElement===el));
-    await page.keyboard.press('Escape');
-    await until(()=>trigger.evaluate(el=>document.activeElement===el));
+  assert.deepEqual(await toolbar.locator('button:visible > svg:first-child').evaluateAll(icons=>icons.map(i=>i.dataset.avIcon)),
+    ['download','audio','live','transcribe','voice','folder','settings']);
+  assert.equal(await toolbar.locator('.av-dock-tools [data-av-icon="chevron"], .av-dock-tools [aria-haspopup]').count(),0);
+  for (const [name,id] of Object.entries(toolIds)) {
+    const previous = (await api('state')).current_flow_id;
+    const button = toolbar.getByRole('button',{name,exact:true});
+    await button.focus();
+    await button.press('Enter');
+    await nextFlow(previous,id);
   }
-  check('one sidebar conversation; ordered, illustrated hover menus and right-hand utilities; keyboard entry and Escape');
+  check('five direct keyboard shortcuts open the matching forms; both utilities align on the right');
   const editor=page.locator('[data-composer-card]:visible [contenteditable=true]');
   await editor.fill('尚未发送的文稿');
   const settingsButton=dock.getByRole('button',{name:'设置',exact:true});

@@ -122,8 +122,8 @@ window.__ModuleLoader__.load({
         async function loadUI() {
           if (!modules)
             modules = Promise.all([
-              import("/av-toolbox/ui.js?v=1.4.2"),
-              import("/av-toolbox/model.js?v=1.4.2"),
+              import("/av-toolbox/ui.js?v=1.4.7"),
+              import("/av-toolbox/model.js?v=1.4.7"),
             ])
               .then(([views, logic]) => {
                 model = logic;
@@ -240,7 +240,7 @@ window.__ModuleLoader__.load({
         ctx.effect(() => {
           const css = document.createElement("link");
           css.rel = "stylesheet";
-          css.href = "/av-toolbox/client.css?v=1.4.2";
+          css.href = "/av-toolbox/client.css?v=1.4.7";
           document.head.append(css);
           return () => {
             disposed = true;
@@ -278,7 +278,8 @@ window.__ModuleLoader__.load({
             match(event) {
               if (event.type === "command/run" && event.data.name === "av-tool")
                 return { id: event.data.commandId, role: "start" };
-              if (event.type === "command/done")
+              if (event.type === "command/done" && event.data.kind === "success" &&
+                  event.data.text?.startsWith("av-form:"))
                 return { id: event.data.commandId, role: "update" };
               return null;
             },
@@ -289,17 +290,14 @@ window.__ModuleLoader__.load({
             }),
             update: ({ state }, { event }) => ({
               ...state,
-              ...(event.data.kind === "success" &&
-              event.data.text?.startsWith("av-form:")
-                ? { flowId: event.data.text.slice(8) }
-                : {}),
+              flowId: event.data.text.slice(8),
             }),
           };
           ctx.uiConversation.events.register({
             ...command,
             kind: "av-toolbox-request",
             buildViewNode({ key, id, start, state }) {
-              if (!state.flowId) return null;
+              if (!start || !state?.flowId) return null;
               const { seq, time } = start.event;
               return {
                 key,
@@ -329,7 +327,7 @@ window.__ModuleLoader__.load({
             ...command,
             kind: manualKind,
             buildViewNode({ key, id, start, state }) {
-              if (!state.flowId) return null;
+              if (!start || !state?.flowId) return null;
               return {
                 key,
                 id,
@@ -410,7 +408,7 @@ window.__ModuleLoader__.load({
               }
             },
             buildLocationData({ state }, scope, previous) {
-              if (scope !== "turn" || !state.forms?.length) return null;
+              if (scope !== "turn" || !state?.forms?.length) return null;
               return previous?.value === state.forms
                 ? previous
                 : {

@@ -201,7 +201,7 @@ export function createHandler({
   authorizeSession,
   chooser = chooseFolder,
   currentFlow,
-  version = '1.4.2',
+  version = '1.4.7',
 }) {
   const photosBusy = new Set(),
     saving = new Set();

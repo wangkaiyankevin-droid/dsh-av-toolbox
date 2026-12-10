@@ -178,9 +178,16 @@ def _access_error(error):
 
 def _access_message(error, domain):
     text = str(error).lower()
+    if domain == 'youtube.com':
+        if 'not a bot' in text or 'captcha' in text:
+            return 'YouTube 要求完成人机验证，当前连接未取得可下载的视频规格。'
+        if any(key in text for key in ('fresh cookies', 'login required', 'log in to', 'sign in')):
+            return 'YouTube 要求登录后访问，这次未取得可下载的视频规格。'
     if 'not a bot' in text or 'captcha' in text:
         return '网站要求在浏览器中完成身份或人机验证。请先在原网站确认可以播放；网站可能仍会限制下载。'
     if 'fresh cookies' in text or 'login required' in text or 'log in to' in text or 'sign in' in text:
+        if domain == 'douyin.com':
+            return '抖音暂未向访客提供这条作品的可下载资源，请在原作品页查看播放和保存选项。'
         if domain in {item[0] for item in DEFAULTS}:
             return '网站需要有效的网站会话。请在「设置 → 网站登录凭据」导入该平台的 cookies.txt 后重试。'
         return '网站要求登录。请先在原网站确认视频的访问权限。'
@@ -251,7 +258,7 @@ def domain_routes(state: Path, domain_connections=None) -> list[dict]:
     rows = []
     for domain, name, aliases, connections in DEFAULTS:
         row = {'domain': domain, 'name': name, 'aliases': list(aliases), 'source': 'default',
-               'default_methods': ['yt_dlp', 'public_page'], 'default_connections': list(connections),
+               'default_methods': _site_methods(domain), 'default_connections': list(connections),
                'verified': False, 'success_count': 0}
         row.update(saved.pop(domain, {}))
         rows.append(row)
@@ -381,6 +388,27 @@ class _PublicYDL(yt_dlp.YoutubeDL):
     def urlopen(self, request):
         _public_url(request if isinstance(request, str) else request.url)
         return super().urlopen(request)
+
+
+def _youtube_public_details(url, connection):
+    """oEmbed identifies the work. It does not grant playback or advertise media formats."""
+    from yt_dlp.extractor.youtube import YoutubeIE
+    if not YoutubeIE.suitable(url):
+        return {}
+    query = urllib.parse.urlencode({'url': 'https://www.youtube.com/watch?v=' + YoutubeIE.extract_id(url),
+                                    'format': 'json'})
+    options = {'proxy': connection.proxy if connection.mode == 'proxy' else '',
+               'socket_timeout': 4, 'cachedir': False, 'logger': _Logger()}
+    try:
+        with _PublicYDL(options, auto_init=False) as client:
+            with client.urlopen(Request('https://www.youtube.com/oembed?' + query)) as response:
+                record = json.loads(response.read(32768))
+    except (OSError, ValueError, yt_dlp.networking.exceptions.RequestError):
+        return {}
+    if not isinstance(record, dict) or record.get('type') != 'video':
+        return {}
+    return {key: ' '.join(record[field].split())[:180] for key, field in
+            [('title', 'title'), ('author', 'author_name')] if isinstance(record.get(field), str) and record[field].strip()}
 
 
 def _ffmpeg():
@@ -559,6 +587,10 @@ def _inspect_direct_mp4(ydl, info):
         if not (video or audio):
             return
         details = {'acodec': audio[1] if audio else 'none', 'vcodec': video[1] if video else 'none'}
+        if not info.get('duration'):
+            clock = re.search(r'Duration: (\d+):(\d+):([\d.]+)', '\n'.join(lines))
+            if clock:
+                info['duration'] = sum(float(v) * unit for v, unit in zip(clock.groups(), (3600, 60, 1)))
         if video and (size := re.search(r'(?:^|,\s*)([1-9]\d*)x([1-9]\d*)\b', video[2])):
             details.update(width=int(size[1]), height=int(size[2]))
         for track in [info, f, *_tracks(info)]:
@@ -626,7 +658,33 @@ def _resource_specs(info):
     return options
 
 
-def _metadata(url, connection, quality, output_format, folder=None, cookies=None, *, spec=None, identify=False):
+def _douyin_player_info(url, connection):
+    def work_id(link):
+        if _domain(link) != 'douyin.com':
+            return None
+        parsed = urllib.parse.urlsplit(link)
+        match = re.fullmatch(r'/(?:share/)?video/([0-9]{10,30})/?', parsed.path)
+        if match:
+            return match[1]
+        modal = urllib.parse.parse_qs(parsed.query).get('modal_id', [''])[0]
+        return modal if re.fullmatch(r'[0-9]{10,30}', modal) else None
+    video_id = work_id(url)
+    if not video_id and urllib.parse.urlsplit(url).hostname == 'v.douyin.com':
+        _, final, _ = _page(url, connection)
+        video_id = work_id(final)
+    if not video_id:
+        raise DownloadError('未能从抖音链接确认单个视频作品。')
+    if __package__:
+        from .douyin_player import public_video
+    else:
+        from douyin_player import public_video
+    try:
+        return public_video(video_id, connection.proxy if connection.mode == 'proxy' else '')
+    except ModuleNotFoundError as exc:
+        raise DownloadError('本地环境缺少抖音播放器组件 Playwright。') from exc
+
+
+def _metadata(url, connection, quality, output_format, folder=None, cookies=None, *, spec=None, identify=False, method=None):
     ydl = _PublicYDL(_ydl_options(connection, quality, output_format, folder))
     if cookies is not None:
         ydl.cookiejar = cookies
@@ -642,7 +700,10 @@ def _metadata(url, connection, quality, output_format, folder=None, cookies=None
     elif identify:
         ydl.format_selector = ydl.build_format_selector('bv*/ba/b')
     try:
-        info = ydl.extract_info(url, download=False)
+        if method == 'douyin_player':
+            info = ydl.process_ie_result(_douyin_player_info(url, connection), download=False)
+        else:
+            info = ydl.extract_info(url, download=False)
         if not info or info.get('_type') in ('playlist', 'multi_video'):
             raise DownloadError('请提供单个视频的网址。')
         if info.get('is_live') or info.get('live_status') == 'is_live':
@@ -919,16 +980,22 @@ def _remembered(state, domain):
     return next((item for item in domain_routes(state) if item['domain'] == domain), {})
 
 
+def _site_methods(domain):
+    return (['douyin_player'] if domain == 'douyin.com' else []) + ['yt_dlp', 'public_page']
+
+
 def _attempts(url, payload, state):
     domain = _domain(url)
     remembered = _remembered(state, domain)
     connections = _connections(payload, domain, remembered)
-    methods = ['yt_dlp', 'public_page']
+    methods = _site_methods(domain)
     if Path(urllib.parse.urlsplit(url).path).suffix.lower() in MEDIA_SUFFIXES:
         methods.insert(0, 'direct_media')
     if remembered.get('verified') and remembered.get('successful_method') in METHODS:
         method = remembered['successful_method']
         methods = [method] + [item for item in methods if item != method]
+    if domain == 'douyin.com':
+        methods = ['douyin_player'] + [m for m in methods if m != 'douyin_player']
     return [(method, connection) for connection in connections for method in methods]
 
 
@@ -943,8 +1010,9 @@ def _plans(url, payload, state):
             return attempts
         plans = []
         for connection in _connections(payload, _domain(url), remembered):
+            plans.extend(item for item in attempts if item[1] == connection and item[0] == 'douyin_player')
             plans.append(('public_page', connection, rule))
-            plans.extend(item for item in attempts if item[1] == connection)
+            plans.extend(item for item in attempts if item[1] == connection and item[0] != 'douyin_player')
         return plans
     return attempts
 
@@ -1044,7 +1112,7 @@ def _finalize(source, folder, output_format, emit):
 
 
 def _fetch(url, connection, quality, output_format, folder, emit, context, cookies=None, spec=None):
-    ydl, info = _metadata(url, connection, quality, output_format, folder, cookies, spec=spec)
+    ydl, info = _metadata(url, connection, quality, output_format, folder, cookies, spec=spec, method=context['method'])
     try:
         summary = _summary(info, connection, context['method'], context.get('source_url', url))
         emit({'type': 'probe', 'phase': 'ready', **summary})
@@ -1074,7 +1142,6 @@ def probe(payload, state: Path, *, identify=False) -> dict:
     url, quality, output_format, _ = _payload(payload)
     _public_url(url)
     domain = _domain(url)
-    cookies = _cookie_jar(payload, url)
     _register(state, domain)
     failures, candidates_seen, evidence = [], [], []
     if payload.get('strategy'):
@@ -1084,6 +1151,7 @@ def probe(payload, state: Path, *, identify=False) -> dict:
         plans = [(method, conn, url, rule) for method, conn, rule in _plans(url, payload, state)]
     for method, connection, target, rule in plans:
         try:
+            cookies = None if method == 'douyin_player' else _cookie_jar(payload, url)
             targets = [target]
             if method == 'public_page':
                 candidates, _, _ = _page_candidates(target, connection, rule, evidence, cookies)
@@ -1093,7 +1161,7 @@ def probe(payload, state: Path, *, identify=False) -> dict:
                     raise DownloadError('公开页面未提供可用的媒体地址。')
             for index, target in enumerate(targets):
                 try:
-                    ydl, info = _metadata(target, connection, quality, output_format, cookies=cookies, identify=identify, spec=payload.get('selected_spec'))
+                    ydl, info = _metadata(target, connection, quality, output_format, cookies=cookies, identify=identify, spec=payload.get('selected_spec'), method=method)
                     try:
                         result = {'status': 'ready', **_summary(info, connection, method, url),
                                   'auth_used': cookies is not None, 'attempts': failures}
@@ -1110,8 +1178,13 @@ def probe(payload, state: Path, *, identify=False) -> dict:
         except Exception as exc:
             failures.append({'method': method, 'connection': connection.public(), 'error': _error_text(exc)})
             if _access_error(exc) or isinstance(exc, AccessRequired):
+                details = _youtube_public_details(url, connection) if domain == 'youtube.com' else {}
+                message = _access_message(exc, domain)
+                if details.get('title'):
+                    author = '（' + details['author'] + '）' if details.get('author') else ''
+                    message = '《' + details['title'] + '》' + author + '：' + message
                 return {'status': 'access_required', 'url': url, 'domain': domain, 'total_bytes': None,
-                        'total_estimated': False, 'error': _access_message(exc, domain), 'attempts': failures}
+                        'total_estimated': False, 'error': message, 'attempts': failures, **details}
     cookie_failure = next((f for f in failures if 'fresh cookies' in f['error'].lower()), None)
     if cookie_failure:
         return {'status': 'access_required', 'domain': domain, 'total_bytes': None, 'total_estimated': False,
@@ -1129,7 +1202,6 @@ def download(payload, out: Path, state: Path, emit: Callable[[dict], None]) -> l
     out.mkdir(parents=True, exist_ok=True)
     state.mkdir(parents=True, exist_ok=True)
     domain = _domain(url)
-    cookies = _cookie_jar(payload, url)
     _register(state, domain)
     failures, all_candidates, page_evidence = [], [], []
     if payload.get('strategy') is not None:
@@ -1140,6 +1212,7 @@ def download(payload, out: Path, state: Path, emit: Callable[[dict], None]) -> l
     with tempfile.TemporaryDirectory(prefix='.download-', dir=out) as scratch:
         scratch = Path(scratch)
         for index, (method, connection, target, rule) in enumerate(attempts, 1):
+            cookies = None if method == 'douyin_player' else _cookie_jar(payload, url)
             context = {'domain': domain, 'method': method, 'connection': connection.public(), 'attempt': index, 'attempts': len(attempts), 'auth_used': cookies is not None}
             emit({'type': 'attempt', 'phase': 'probing', **context, 'message': '正在解析视频' if index == 1 else '正在尝试下一个下载方法'})
             folder = scratch / str(index)

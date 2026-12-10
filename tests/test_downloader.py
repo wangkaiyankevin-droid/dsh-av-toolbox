@@ -169,6 +169,55 @@ def test_direct_mp4_identifies_video_and_audio_from_container_metadata(media_ser
     assert [s['format'] for s in silent['specs']] == ['mp4']
 
 
+def test_douyin_guest_player_refreshes_media_and_binds_choices_to_work(media_server, tmp_path, monkeypatch):
+    base, _, _ = media_server
+    monkeypatch.syspath_prepend(str(MODULE.parent))
+    import douyin_player
+    calls = []
+    def public_player(video_id, proxy):
+        calls.append((video_id, proxy))
+        return {'id':video_id, 'title':'测试作品', 'extractor':'douyin:player', 'extractor_key':'DouyinPlayer',
+                'webpage_url':'https://open.douyin.com/player/video?vid=' + video_id,
+                'formats':[{'format_id':'player', 'ext':'mp4', 'url':base + '/fixture.mp4?visit=' + str(len(calls))}]}
+    monkeypatch.setattr(douyin_player, 'public_video', public_player)
+    video_id = '7679793216400404328'
+    monkeypatch.setattr(downloader, '_page', lambda url, conn: ('', 'https://www.iesdouyin.com/share/video/' + video_id + '/', 'text/html'))
+    monkeypatch.setattr(downloader, '_cookie_jar', lambda *a: pytest.fail('Guest player accessed website credentials'))
+    state = tmp_path / 'state'
+    downloader._register(state, 'douyin.com', verified=True, successful_method='yt_dlp')
+    payload = {'url':r'复制打开抖音 https\://v.douyin.com/N61Z7aRpOjE/ i@P.XM', 'connection':'direct', 'llm_enabled':False}
+    ready = downloader.probe(payload, state, identify=True)
+    assert ready['method'] == 'douyin_player' and not ready['auth_used']
+    assert [s['format'] for s in ready['specs']] == ['mp4','mp3']
+    assert ready['duration'] > 1 and ready['total_bytes'] > 0
+    other = downloader.probe(dict(payload, url='https://www.douyin.com/video/7679793216400404329'), state, identify=True)
+    assert other['specs'][0]['id'] != ready['specs'][0]['id']
+    events = []
+    files = downloader.download(dict(payload, selected_spec=ready['specs'][0]), tmp_path / 'out', state, events.append)
+    assert files[0].is_file() and calls == [(video_id,''),('7679793216400404329',''),(video_id,'')]
+    assert any(e.get('downloaded_bytes',0) > 0 for e in events)
+    row = next(r for r in downloader.domain_routes(state) if r['domain']=='douyin.com')
+    assert row['successful_method']=='douyin_player' and row['auth_used'] is False
+
+
+def test_youtube_restriction_keeps_public_identity_separate_from_specs(tmp_path, monkeypatch):
+    url = 'https://youtu.be/I_oMJk6barY'
+    monkeypatch.setattr(downloader, '_public_url', lambda value: value)
+    def restricted(*args, **kwargs):
+        raise downloader.DownloadError("Sign in to confirm you're not a bot")
+    monkeypatch.setattr(downloader, '_metadata', restricted)
+    details = {'title':'示例视频', 'author':'示例作者'}
+    monkeypatch.setattr(downloader, '_youtube_public_details', lambda *_: details)
+    for available in (True, False):
+        if not available:
+            details.clear()
+        res = downloader.probe({'url':url,'connection':'direct','llm_enabled':True}, tmp_path, identify=True)
+        assert res['status']=='access_required' and not res.get('specs') and res['total_bytes'] is None
+        assert ('示例作者' in res['error']) is available
+        assert '人机验证' in res['error'] and 'cookie' not in res['error'].lower()
+        assert len(res['attempts']) == 1
+
+
 def test_recognized_dash_tracks_control_actual_output(media_server, tmp_path):
     base, fixture, hits = media_server
     ff = downloader._ffmpeg()
